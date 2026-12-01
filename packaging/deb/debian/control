@@ -1,15 +1,17 @@
-Source: pakiti
+Source: pakiti-client
 Section: admin
 Priority: optional
 Maintainer: Daniel Kouril <kouril@ics.muni.cz>
-Build-Depends: debhelper (>= 10), golang-go (>= 1.21)
+Build-Depends: debhelper (>= 10), golang-go (>= 1.22)
 Standards-Version: 4.6.2
-Homepage: https://github.com/CESNET/pakiti3
+Homepage: https://github.com/CESNET/pakiti-client
 #Vcs-Git: git://git.debian.org/collab-maint/pakiti.git
 
 Package: pakiti-client
 Architecture: any
-Depends: ${misc:Depends}, openssl
+Depends: ${misc:Depends}, openssl, ca-certificates
+Replaces: pakiti-client-perl (<< ${binary:Version})
+Breaks: pakiti-client-perl (<< ${binary:Version})
 Description: Patch Status Monitoring Tool
  Pakiti provides a monitoring mechanism to check the patching status of
  Linux systems.
@@ -17,5 +19,5 @@ Description: Patch Status Monitoring Tool
  This package provides the client part that is able to send information
  about installed software to a defined Pakiti server.
  .
- It is a statically linked binary: no Perl interpreter or modules are
- required.
+ The client is a statically linked Go binary: it needs no Perl interpreter,
+ no Perl modules and no shared TLS library at runtime.

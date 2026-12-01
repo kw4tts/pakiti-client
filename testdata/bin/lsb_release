@@ -1,0 +1,8 @@
+#!/bin/sh
+# Fake lsb_release: answers -i / -r so the last OS probe succeeds on hosts without
+# /etc/*-release (used for macOS smoke tests).
+case "$1" in
+-i) printf 'Distributor ID:\tFedora\n' ;;
+-r) printf 'Release:\t39\n' ;;
+*) exit 1 ;;
+esac

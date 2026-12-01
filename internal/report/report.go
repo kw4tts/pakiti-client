@@ -28,10 +28,13 @@ const (
 const VersionCurrent = "1"
 
 // Report is the data a report is built from. Fields is the header (name -> value);
-// Packages holds pre-formatted package lines without trailing newlines.
+// Packages is the already-formatted package block body, exactly as the legacy
+// $data->{packages} string was: the back-ends join their own lines (and some of them, pkg
+// and svmon, embed newlines inside a line), so Render writes it verbatim between the
+// separators. See testdata/golden/ for the recorded shapes.
 type Report struct {
 	Fields   map[string]string
-	Packages []string
+	Packages string
 }
 
 // New returns an empty report with the format version set.
@@ -48,18 +51,18 @@ func (r *Report) Set(name, value string) {
 	r.Fields[name] = value
 }
 
-// Render serialises the report. Header keys are sorted; package lines are expected to be
-// pre-sorted by the caller (the per-packager collectors decide their own ordering).
+// Render serialises the report. Header keys are sorted; the package body is written
+// verbatim, because the per-packager collectors produce its line endings.
 //
 // The layout is:
 //
 //	#\n
 //	<name>: <value>\n ... (sorted by name)
 //	#\n
-//	<pkg>\n ...
+//	<packages body, verbatim>
 //	#\n
 //
-// The package block is omitted entirely when there are no packages, as in
+// The package block is omitted entirely when the body is empty, as in
 // format_report() (src/perl/pakiti-client:326-341).
 func (r *Report) Render() string {
 	var b strings.Builder
@@ -75,12 +78,9 @@ func (r *Report) Render() string {
 		b.WriteString(r.Fields[k])
 		b.WriteString("\n")
 	}
-	if len(r.Packages) > 0 {
+	if r.Packages != "" {
 		b.WriteString("#\n")
-		for _, p := range r.Packages {
-			b.WriteString(strings.TrimRight(p, "\n"))
-			b.WriteString("\n")
-		}
+		b.WriteString(r.Packages)
 		b.WriteString("#\n")
 	}
 	return b.String()

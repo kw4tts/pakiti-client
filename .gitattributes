@@ -1,0 +1,10 @@
+# Files that stay in git but are left out of `git archive` (the release tarball and the
+# RPM/DEB source). testdata/ is deliberately NOT pruned: the %check step runs go test, and
+# the golden fixtures are the compatibility contract.
+.gitignore export-ignore
+.github export-ignore
+.gitattributes export-ignore
+AGENTS_initial.md export-ignore
+AGENTS_migration.md export-ignore
+src/perl export-ignore
+tmp export-ignore

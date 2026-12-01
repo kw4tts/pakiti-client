@@ -1,0 +1,4 @@
+install ok installed=zsh	5.8-6+b3	amd64
+install ok installed=bash	5.1-2+b3	amd64
+deinstall ok config-files=old-thing	1.0	all
+install ok installed=openssl	3.0.11-1~deb12u2	amd64

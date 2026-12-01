@@ -1,0 +1,5 @@
+#!/bin/sh
+# Fake dpkg-query: prints the canned database dump as if it were
+# `dpkg-query -W --showformat='${Status}=${Package}\t${Version}\t${Architecture}\n'`.
+here=$(cd "$(dirname "$0")" && pwd)
+exec cat "$here/dpkg-query.txt"

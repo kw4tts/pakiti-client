@@ -1,17 +1,24 @@
 // Package collect gathers the machine facts that go into a report: host name, kernel,
 // architecture, CPU model, operating system and installed packages.
 //
-// Status: SCAFFOLD. Each fact maps to one function in the Perl source; the mapping and the
-// exact shell-outs to port are in AGENTS_migration.md.
+// Each fact maps to one function in the Perl source; the mapping and the exact shell-outs
+// are in AGENTS_migration.md.
 package collect
 
-import "github.com/CESNET/pakiti-client/internal/execx"
+import (
+	"github.com/CESNET/pakiti-client/internal/execx"
+)
 
-// System provides the external commands collection needs. Tests inject a fake.
+// System provides everything collection needs from the host. It is deliberately a
+// superset of pkg.Runner: the simple Run is what the fact probes need (stdout or an
+// error), while the package back-ends also need stderr and the stdout of a failed
+// command to tell "not working, try the next packager" from a hard error.
 type System interface {
-	// Run executes a command and returns its stdout; an error means the command could
-	// not be run.
+	// Run executes a command and returns its stdout; an error means the command failed
+	// or could not be run.
 	Run(path string, args ...string) ([]byte, error)
+	// RunWithStderr executes a command and returns both streams even on failure.
+	RunWithStderr(path string, args ...string) (stdout, stderr []byte, err error)
 	// ReadFile reads a file from the host.
 	ReadFile(path string) ([]byte, error)
 }

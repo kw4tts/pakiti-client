@@ -1,0 +1,3 @@
+zsh-5.9_1                          The Z shell
+bash-5.2.15                        GNU Project's Bourne Again SHell
+ca_root_nss-3.93                   Root certificate bundle from the Mozilla Project

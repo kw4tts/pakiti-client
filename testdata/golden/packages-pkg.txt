@@ -1,0 +1,11 @@
+#
+arch: amd64
+packager: pkg
+#
+bash	5.2.15
+	amd64
+ca_root_nss	3.93
+	amd64
+zsh	5.9_1
+	amd64
+#

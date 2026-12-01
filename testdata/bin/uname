@@ -1,0 +1,10 @@
+#!/bin/sh
+# Fake uname: answers the flags find_system uses.
+case "$1" in
+-r) echo 5.14.0-70.el9.x86_64 ;;
+-m) echo x86_64 ;;
+-n) echo testhost.example.org ;;
+-rs) echo "FreeBSD 13.2-RELEASE" ;;
+-rsv) echo "OpenBSD 7.4 GENERIC#1" ;;
+*) echo "unknown flag $1" >&2; exit 1 ;;
+esac

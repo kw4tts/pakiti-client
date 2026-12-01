@@ -1,0 +1,7 @@
+#
+packager: dpkg
+#
+bash	5.1-2+b3	amd64
+openssl	3.0.11-1~deb12u2	amd64
+zsh	5.8-6+b3	amd64
+#

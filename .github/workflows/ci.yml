@@ -1,0 +1,119 @@
+name: build
+
+on:
+  push:
+    branches: [master, rewrite_to_go]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # Cheap gate: formatting, vet, the full suite (including the Perl-derived goldens), and the
+  # version guard. Nothing below runs if this fails.
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: 'stable'
+      - name: gofmt
+        run: test -z "$(gofmt -l .)" || (gofmt -d . && false)
+      - run: go vet ./...
+      - run: make check-version
+      - name: Test (e2e HTTP tests fail rather than skip here)
+        run: make e2e-roomy
+      - run: go test -count=1 ./...
+
+  # The whole point of the rewrite: one binary per architecture, depending on nothing.
+  static:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: 'stable'
+      - run: make dist
+      - name: Assert the binaries are static
+        run: |
+          for arch in amd64 arm64 ppc64le s390x; do
+            bin="dist/linux-$arch/pakiti-client"
+            file "$bin"
+            file "$bin" | grep -q 'statically linked'
+            go version -m "$bin" | grep -q 'CGO_ENABLED=0'
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+  rpm:
+    needs: test
+    runs-on: ubuntu-latest
+    # fedora:latest has rpmbuild and golang; nothing else is assumed.
+    container: fedora:latest
+    steps:
+      - run: dnf -y install git make golang rpm-build tar gzip
+      - uses: actions/checkout@v4
+      - run: make check-version
+      - run: make stage-rpm
+      - name: Install on a clean image and exercise the binary
+        run: |
+          dnf -y install dist/rpmbuild/RPMS/*/pakiti-client-*.rpm
+          rpm -q --requires pakiti-client
+          test -x /usr/bin/pakiti-client
+          man -w pakiti-client
+          # Replay a saved report: no package database or /etc/*-release needed.
+          printf '#\nsite: ci\nhost: ci\nversion: 1\n#\nbash\t0:5-1\tx86_64\n#\n' > /tmp/report.txt
+          pakiti-client --input /tmp/report.txt --output - | grep -q 'site: ci'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rpm
+          path: dist/rpmbuild/RPMS/
+
+  deb:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - run: sudo apt-get update && sudo apt-get install -y build-essential debhelper golang-go
+      - uses: actions/checkout@v4
+      - run: make check-version
+      - run: make stage-deb
+      - name: Install and run
+        run: |
+          sudo apt-get install -y ./dist/deb/pakiti-client_*.deb
+          dpkg -s pakiti-client | grep -E '^(Depends|Version):'
+          test -x /usr/bin/pakiti-client
+          man -w pakiti-client
+          printf '#\nsite: ci\nhost: ci\nversion: 1\n#\nbash\t0:5-1\tx86_64\n#\n' > /tmp/report.txt
+          pakiti-client --input /tmp/report.txt --output - | grep -q 'site: ci'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deb
+          path: dist/deb/*.deb
+
+  # Only when a v* tag is pushed: attach the artefacts to the GitHub release.
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [static, rpm, deb]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+      - run: |
+          for arch in amd64 arm64 ppc64le s390x; do
+            cp "dist/linux-$arch/pakiti-client" "pakiti-client-${GITHUB_REF_NAME#v}-linux-$arch"
+          done
+      - run: |
+          cp rpm/RPMS/*/pakiti-client-*.rpm .
+          cp deb/*.deb .
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            pakiti-client-*-linux-*
+            pakiti-client-*.rpm
+            pakiti-client_*.deb

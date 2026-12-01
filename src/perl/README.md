@@ -1,8 +1,9 @@
 # pakiti-client (Perl, legacy)
 
 This directory holds the **Perl implementation** of `pakiti-client` (v3.0.5) and its
-packaging. It is kept as the behavioural reference for the Go rewrite in the repository
-root, not as the thing we ship going forward.
+packaging. It is kept as the behavioural reference for the Go rewrite — which is what the
+repository root and [`../../README.md`](../../README.md) are about — not as the thing we
+ship going forward.
 
 Everything here is verbatim v3.0.5 — **do not "fix" it**. The Go implementation must
 reproduce this code's observable output byte for byte, quirks included
@@ -45,5 +46,7 @@ from this tree. The Go rewrite has its own packaging in `../../../packaging/`.
 Expect the following differences once the Go version is the default:
 
 - `BuildArch: noarch` → per-architecture binaries (`goarch`/`goos` targets).
-- `Requires: perl`, `perl-LWP-Protocol-https`, `liblwp-protocol-https-perl` → none for HTTP;
-  `openssl` only when S/MIME encryption is used.
+- `Requires: perl`, `perl-LWP-Protocol-https` → neither, for HTTP or HTTPS.
+- `openssl` stays a hard `Requires` in the Go package, because `--encrypt` is a shipped
+  feature rather than an optional extra; `ca-certificates` is added alongside it for TLS
+  verification.

@@ -16,12 +16,18 @@
 // The certificate argument is the value of --encrypt; when it contains a newline it is an
 // inline PEM, which we materialise in a private temp dir owned by this process (mode
 // 0700, removed on exit) because openssl needs a file for the recipient certificate.
+//
+// RANDFILE is exported only for the inline case, pointing inside that temp dir. OpenSSL 1.x
+// writes and reads a seed file there; doing the same keeps a cron job from creating
+// $HOME/.rnd, which is what the Perl client guarded against. OpenSSL 3 ignores it, so the
+// variable is harmless on current hosts.
 package encrypt
 
 import (
 	"bytes"
 	"fmt"
 	"os"
+	"path/filepath"
 
 	"github.com/CESNET/pakiti-client/internal/execx"
 )
@@ -36,42 +42,59 @@ type Encrypter struct {
 	TempDir string
 }
 
-// IsPath reports whether the --encrypt value names a file rather than inline PEM.
+// IsPath reports whether the --encrypt value names an existing regular file rather than
+// inline PEM. The order of the checks is the legacy one (src/perl/pakiti-client:355-362):
+// a newline in the value makes it inline, otherwise it must be an existing regular file.
 func (e Encrypter) IsPath() (bool, error) {
 	if bytes.ContainsRune([]byte(e.Certificate), '\n') {
 		return false, nil
 	}
 	fi, err := os.Stat(e.Certificate)
-	if err != nil {
-		return false, fmt.Errorf("pakiti-client: invalid certificate: %s", e.Certificate)
-	}
-	if fi.IsDir() {
+	if err != nil || fi.IsDir() {
 		return false, fmt.Errorf("pakiti-client: invalid certificate: %s", e.Certificate)
 	}
 	return true, nil
 }
 
-// Encrypt returns the certificate blob.
-//
-// Status: SCAFFOLD. The command shape (stdin/stdout instead of temp files) is settled;
-// wire it up together with the temp-file handling for inline certificates.
+// Encrypt returns the DER blob for report.
 func (e Encrypter) Encrypt(report []byte) ([]byte, error) {
 	if e.OpenSSL == "" {
 		return nil, fmt.Errorf("pakiti-client: option --encrypt requires openssl")
 	}
-	_ = report
-	return nil, fmt.Errorf("pakiti-client: S/MIME encryption not implemented yet")
+	isPath, err := e.IsPath()
+	if err != nil {
+		return nil, err
+	}
+	if isPath {
+		return e.run(e.Certificate, report, nil)
+	}
+
+	dir, err := os.MkdirTemp(e.TempDir, "pakiti-client-")
+	if err != nil {
+		return nil, fmt.Errorf("pakiti-client: cannot create temporary directory: %w", err)
+	}
+	defer os.RemoveAll(dir)
+
+	certPath := filepath.Join(dir, "cert")
+	if err := os.WriteFile(certPath, []byte(e.Certificate), 0o600); err != nil {
+		return nil, fmt.Errorf("pakiti-client: cannot create %s: %w", certPath, err)
+	}
+	return e.run(certPath, report, []string{"RANDFILE=" + filepath.Join(dir, "rnd")})
 }
 
 // run is kept small and explicit so the argv is reviewable: no shell, no string building.
-func (e Encrypter) run(certPath string, report []byte) ([]byte, error) {
+func (e Encrypter) run(certPath string, report []byte, env []string) ([]byte, error) {
 	res, err := execx.Run(execx.Command{
 		Path:  e.OpenSSL,
 		Args:  []string{"smime", "-encrypt", "-binary", "-aes-256-cbc", "-outform", "DER", certPath},
 		Stdin: report,
+		Env:   env,
 	})
 	if err != nil {
 		return nil, err
+	}
+	if len(res.Stdout) == 0 {
+		return nil, fmt.Errorf("pakiti-client: %s returned nothing", e.OpenSSL)
 	}
 	return res.Stdout, nil
 }

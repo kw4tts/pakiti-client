@@ -1,0 +1,10 @@
+# /etc/os-release as shipped by RHEL 9. The probe deletes every '"', so NAME becomes
+# "Red Hat Enterprise Linux" and VERSION_ID becomes 9.3: the report gets
+# "Red Hat Enterprise Linux 9.3".
+NAME="Red Hat Enterprise Linux"
+VERSION="9.3 (Plow)"
+ID="rhel"
+ID_LIKE="fedora"
+VERSION_ID="9.3"
+PLATFORM_ID="platform:el9"
+PRETTY_NAME="Red Hat Enterprise Linux 9.3 (Plow)"

@@ -1,0 +1,5 @@
+#!/bin/sh
+# Fake rpm for the golden fixtures: prints the canned database dump in rpm.txt as if it
+# were `rpm -qa --queryformat '%{NAME}\t%{EPOCH}:%{VERSION}-%{RELEASE}\t%{ARCH}\n'`.
+here=$(cd "$(dirname "$0")" && pwd)
+exec cat "$here/rpm.txt"

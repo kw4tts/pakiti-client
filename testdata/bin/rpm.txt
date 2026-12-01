@@ -1,0 +1,6 @@
+gpg-pubkey	(none):f4a80eb5-53a7ff4b	x86_64
+bash	(none):5.1.8-6.el9	x86_64
+zsh	0:5.8-9.el9	x86_64
+kernel	(none):5.14.0-70.el9	x86_64
+glibc	0:2.34-60.el9	x86_64
+openssl	1:3.0.7-24.el9	x86_64

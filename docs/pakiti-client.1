@@ -1,0 +1,233 @@
+.TH pakiti\-client 1 "" "System Manager's Manual" "pakiti v3"
+.\" Automatically generated from internal/cli/manual.txt -- do not edit
+.SH NAME
+report the list of installed packages to a collecting server
+.PP
+pakiti\-client \- report the list of installed packages to a collecting server
+.PP
+.SH SYNOPSIS
+pakiti\-client [OPTIONS]
+.PP
+.SH DESCRIPTION
+pakiti\-client finds the list of installed packages (i.e. "rpm \-qa" on an RPM\-based system) and formats it in a report that it sends (using a POST request) to a collecting server (see the \-\-url option) and/or writes to a file (see the \-\-output option).
+.PP
+In addition to the list of installed packages, the report also contains information about the submitting machine:
+.PP
+.nf
+  * arch: the current architecture
+.fi
+.nf
+  * cpu: the CPU model name (Linux only, from /proc/cpuinfo)
+.fi
+.nf
+  * host: the host name (see the \-\-host option)
+.fi
+.nf
+  * kernel: the current kernel
+.fi
+.nf
+  * packager: the packager (rpm, dpkg, pkg or svmon)
+.fi
+.nf
+  * site: the site name (see the \-\-site option)
+.fi
+.nf
+  * system: the operating system full name
+.fi
+.nf
+  * tag: a tag used by the collecting server (see the \-\-tag option)
+.fi
+.nf
+  * version: the report format version (1)
+.fi
+If a certificate (see the \-\-encrypt option) is given then the report will be S/MIME encrypted before transmission. For reference, the exact command used to encrypt the report is:
+.PP
+.nf
+  $ openssl smime \-encrypt \-binary \-aes\-256\-cbc \-outform DER
+.fi
+The recommended way to use this program is daily via cron, for instance with (using bash):
+.PP
+.nf
+  # echo "MAILTO=somebody@some.where" > /etc/cron.d/pakiti\-client
+  # echo "$((RANDOM % 60)) $((RANDOM % 24)) * * * nobody pakiti\-client \
+    \-\-config /etc/pakiti\-client.cfg" >> /etc/cron.d/pakiti\-client
+.fi
+.SH OPTIONS
+\-\-config, \-\-conf PATH
+.PP
+.nf
+    use this configuration file before processing the command line parameters
+.fi
+\-\-disable\-tls\-checks
+.PP
+.nf
+    disable the verification of server certificate when sending reports over https
+.fi
+\-\-dpkg\-query PATH
+.PP
+.nf
+    set the path of the dpkg\-query command to use
+.fi
+\-\-encrypt PATH|STRING
+.PP
+.nf
+    use this certificate to encrypt the report; the value can either be the path
+    of the file containing the certificate or the certificate itself as multi\-line
+    ASCII armored contents
+.fi
+\-\-help, \-h, \-?
+.PP
+.nf
+    show some help
+.fi
+\-\-host STRING
+.PP
+.nf
+    set the host name to use in the report
+.fi
+\-\-hostname PATH
+.PP
+.nf
+    set the path of the hostname command to use
+.fi
+\-\-input, \-i PATH
+.PP
+.nf
+    do not prepare a new report but, instead, read the report from the given file
+.fi
+\-\-lsb_release PATH
+.PP
+.nf
+    set the path of the lsb_release command to use
+.fi
+\-\-manual, \-m
+.PP
+.nf
+    show this manual
+.fi
+\-\-mode STRING
+.PP
+.nf
+    the mode that determines how the report should be processed by the server. The
+    following modes are supported: 'store\-only', 'report\-only', 'store\-and\-report'.
+.fi
+\-\-no\-protocol\-version
+.PP
+.nf
+    do not include the protocol version in the message sent to the server.
+.fi
+\-\-openssl PATH
+.PP
+.nf
+    set the path of the openssl command to use
+.fi
+\-\-output, \-o PATH
+.PP
+.nf
+    write the prepared report to the given file
+.fi
+\-\-pkg PATH
+.PP
+.nf
+    set the path of the pkg command to use
+.fi
+\-\-rndsleep, \-r NUMBER
+.PP
+.nf
+    sleep for a random amount of seconds, up to the given number (useful when
+    pakiti\-client is invoked by cron)
+.fi
+\-\-rpm PATH
+.PP
+.nf
+    set the path of the rpm command to use
+.fi
+\-\-site NAME
+.PP
+.nf
+    set the site name to use in the report
+.fi
+\-\-svmonreport, \-s
+.PP
+.nf
+    send the svmon report instead of the package list; SVMON collects information
+    on software versions of EUDAT services and their components installed in the
+    EUDAT CDI
+.fi
+\-\-svmon PATH
+.PP
+.nf
+    set the path of the svmon command to use
+.fi
+\-\-tag STRING
+.PP
+.nf
+    set the tag used by the collecting server to group reports
+.fi
+\-\-uname PATH
+.PP
+.nf
+    set the path of the uname command to use
+.fi
+\-\-url URL
+.PP
+.nf
+    send the prepared report to the collecting server at the given URL
+.fi
+.SH CONFIGURATION FILE
+pakiti\-client can read its options from a configuration file (see the \-\-config option).
+.PP
+The file can contain empty lines, comments (lines starting with "#") or option settings either on one line or using the "heredoc" syntax. For instance:
+.PP
+.nf
+  #
+  # this is my pakiti\-client configuration
+  #
+  url = http://some.where.org:8080/some/path
+  encrypt = <<EOT
+  \-\-\-\-\-BEGIN CERTIFICATE\-\-\-\-\-
+  ...
+  \-\-\-\-\-END CERTIFICATE\-\-\-\-\-
+  EOT
+.fi
+The options specified on the command line have precedence over the ones found in the configuration file.
+.PP
+.SH REPORT FORMAT
+The generated report is made of a header (containing information about the submitting machine) and a body (containing the list of installed packages).
+.PP
+The report is in text format and is made of lines, all ending with the newline character (0x0A). The report contains in order:
+.PP
+.nf
+  * a first separator line indicating the beginning of the header
+.fi
+.nf
+  * one or more header lines
+.fi
+.nf
+  * a second separator line indicating the end of the header
+.fi
+.nf
+  * one or more package lines
+.fi
+.nf
+  * a third separator line indicating the end of the report
+.fi
+A separator line only contains the hash character (0x23), followed by the newline character (just like any other line).
+.PP
+A header line contains the header name (such as "host"), a colon character (0x3A), a space character (0x20) and the header value. See the DESCRIPTION section for the list of all possible header names.
+.PP
+A package line contains the package name, a tab character (0x09), the package full version, another tab and the package architecture. For rpm based systems, the full version is in fact EPOCH:VERSION\-RELEASE.
+.PP
+.SH PROTOCOL
+The messages are sent using the HTTP protocol and the POST method. The messages are sent over a TLS\-protected channel unless the report is sent as an encrypted blob, in which case a plain HTTP connection is recommended. Messages containing the encrypted blob are labelled using the application/octet\-stream mime type. The server uses HTTP codes to signal the status of delivery. Servers may return human\-readable information in the body of HTTP response, which provides additional details about the processing.
+.PP
+The client can use query string attributes to pass additional parameters important for the processing.
+.PP
+.SH AUTHOR
+Lionel Cons <http://cern.ch/lionel.cons>
+.PP
+.SH COPYRIGHT
+Copyright (C) CERN 2014\-2016
+.PP
+Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except in compliance with the License. You may obtain a copy of the License at: <http://www.apache.org/licenses/LICENSE\-2.0>.
+.PP

@@ -5,7 +5,7 @@
 // Selection order in the legacy code, which the report's "packager" header exposes and
 // therefore must be preserved:
 //
-//	--svmonreport (or -s)  -> svmon
+//	--svmonreport (or -s)  -> svmon, fatal if it fails
 //	rpm exists             -> rpm, and if `rpm -qa` fails, fall through to dpkg
 //	dpkg-query exists      -> dpkg
 //	pkg exists             -> pkg
@@ -26,23 +26,41 @@ import (
 	"sort"
 )
 
-// Runner executes external commands; tests substitute a fake.
+// Runner executes external commands; tests substitute a fake. It is separate from
+// collect.System because the back-ends need stderr, and a failed command's stdout, to
+// decide between "not working, try the next packager" and a hard error.
 type Runner interface {
-	Run(path string, args ...string) (stdout []byte, stderr []byte, err error)
+	RunWithStderr(path string, args ...string) (stdout, stderr []byte, err error)
 }
 
-// Packager turns the host's package database into report lines.
+// Arch is implemented by packagers whose output embeds the machine architecture (only pkg).
+type Arch interface {
+	SetArch(arch string)
+}
+
+// Packager turns the host's package database into the package block of a report.
 type Packager interface {
 	// Name is the value written to the "packager" header field.
 	Name() string
-	// Packages returns the package lines, already sorted as the legacy client sorted
-	// them. Returning ErrNotWorking makes selection try the next candidate.
-	Packages() ([]string, error)
+	// Packages returns the body that goes between the two "#" separators, already
+	// sorted and with its own line endings (the legacy $data->{packages} string).
+	// Returning ErrNotWorking makes selection try the next candidate.
+	Packages() (string, error)
 }
 
 // ErrNotWorking signals that this packager's command exists but did not produce usable
 // output, so selection should try the next candidate.
 var ErrNotWorking = errors.New("packager not working")
+
+// Error is a back-end failure with exit status 1 rather than a fall-through. Only svmon
+// uses it: the legacy client died when `svmon -p` failed instead of trying something else.
+type Error struct {
+	Msg string
+	Err error
+}
+
+func (e *Error) Error() string { return e.Msg }
+func (e *Error) Unwrap() error { return e.Err }
 
 // constructor builds a packager for a given command path.
 type constructor func(r Runner, path string) Packager
@@ -87,25 +105,37 @@ func Candidates(r Runner, cmds map[string]string, svmonReport bool) []Packager {
 }
 
 // Select returns the first candidate that produces packages, mirroring the fall-through in
-// legacy find_packages.
-func Select(r Runner, cmds map[string]string, svmonReport bool) (Packager, []string, error) {
+// legacy find_packages. arch is handed to candidates that embed it in their output (pkg).
+func Select(r Runner, cmds map[string]string, svmonReport bool, arch string) (Packager, string, error) {
+	p, body, err := pick(Candidates(r, cmds, svmonReport), arch)
+	if err != nil {
+		return nil, "", err
+	}
+	return p, body, nil
+}
+
+// pick is the fall-through itself, split out so it can be tested with explicit candidates.
+func pick(candidates []Packager, arch string) (Packager, string, error) {
 	var lastErr error
-	for _, p := range Candidates(r, cmds, svmonReport) {
-		pkgs, err := p.Packages()
-		if err == nil && len(pkgs) > 0 {
-			return p, pkgs, nil
+	for _, p := range candidates {
+		if a, ok := p.(Arch); ok {
+			a.SetArch(arch)
 		}
+		body, err := p.Packages()
 		if err != nil && !errors.Is(err, ErrNotWorking) {
-			return nil, nil, err
+			return nil, "", err
+		}
+		if err == nil && body != "" {
+			return p, body, nil
 		}
 		if err != nil {
 			lastErr = err
 		}
 	}
 	if lastErr != nil {
-		return nil, nil, lastErr
+		return nil, "", lastErr
 	}
-	return nil, nil, errors.New("pakiti-client: package manager unknown or not working properly")
+	return nil, "", errors.New("pakiti-client: package manager unknown or not working properly")
 }
 
 // Registered returns the registered command names, sorted; used by tests.

@@ -1,6 +1,6 @@
 // Package send POSTs a report to the collecting server.
 //
-// Status: SCAFFOLD. This package is where two legacy defects are fixed by construction:
+// This package is where two legacy defects are fixed by construction:
 //
 //  1. Success detection. Perl had two inconsistent paths: LWP accepted any 2xx, curl
 //     required the response body to end in "OK" (src/perl/pakiti-client:385 vs 398), so a
@@ -18,6 +18,8 @@
 package send
 
 import (
+	"bytes"
+	"crypto/tls"
 	"fmt"
 	"io"
 	"net/http"
@@ -44,16 +46,17 @@ type Options struct {
 	// "application/octet-stream" for encrypted ones (see the manual's PROTOCOL section).
 	ContentType string
 	// Client is an optional override for the HTTP client, used by tests. When nil the one
-	// built by opts.Parse (send.DefaultClient) is used.
+	// built by DefaultClient is used.
 	Client *http.Client
 }
 
 // BuildURL adds the query string attributes to the configured URL.
 //
-// Compatibility note: the Perl code appends "&" to whatever URL it was given, without
-// checking whether the URL already has a query string. We do the same, but percent-encode
-// values (URI.pm did that for LWP; the curl path did not, which is another reason the two
-// paths disagreed).
+// Compatibility note: the Perl code appends "?" + pairs to whatever URL it was given,
+// without checking whether the URL already has a query string. We merge into the existing
+// query instead, which yields the same string for the usual case of a bare URL and a
+// well-formed URL (rather than a second "?") for the uncommon one. Values are
+// percent-encoded like URI.pm did on the LWP path.
 func BuildURL(rawURL, mode string, noProtocolVersion bool) (string, error) {
 	u, err := url.Parse(rawURL)
 	if err != nil {
@@ -82,9 +85,9 @@ func Send(o Options) ([]byte, error) {
 	}
 	client := o.Client
 	if client == nil {
-		client = defaultClient(o.DisableTLSChecks)
+		client = DefaultClient(o.DisableTLSChecks)
 	}
-	req, err := http.NewRequest(http.MethodPost, target, strings.NewReader(string(o.Report)))
+	req, err := http.NewRequest(http.MethodPost, target, bytes.NewReader(o.Report))
 	if err != nil {
 		return nil, fmt.Errorf("pakiti-client: %w", err)
 	}
@@ -106,7 +109,35 @@ func Send(o Options) ([]byte, error) {
 // behaviour (POST survives a redirect) and, for --disable-tls-checks, no certificate
 // verification.
 func DefaultClient(disableTLSChecks bool) *http.Client {
-	return defaultClient(disableTLSChecks)
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	if disableTLSChecks {
+		transport.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+	}
+	return &http.Client{
+		Transport:     transport,
+		CheckRedirect: keepPost,
+		Timeout:       5 * time.Minute,
+	}
+}
+
+// keepPost makes a redirect re-issue the POST. Without it Go answers a 301/302/303 with a
+// GET and drops the body, which would leave the server with an empty request; LWP did the
+// same until 'POST' was pushed onto requests_redirectable.
+func keepPost(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return fmt.Errorf("pakiti-client: stopped after 10 redirects")
+	}
+	if req.Method == http.MethodGet && len(via) > 0 {
+		prev := via[len(via)-1]
+		req.Method = prev.Method
+		if prev.GetBody != nil {
+			if body, err := prev.GetBody(); err == nil {
+				req.Body = body
+			}
+		}
+		req.ContentLength = prev.ContentLength
+	}
+	return nil
 }
 
 func contentType(o Options) string {
@@ -114,14 +145,4 @@ func contentType(o Options) string {
 		return o.ContentType
 	}
 	return "text/plain; charset=utf-8"
-}
-
-// defaultClient builds an http.Client with the legacy redirect behaviour and, when
-// requested, certificate verification disabled.
-//
-// Status: SCAFFOLD — the InsecureSkipVerify branch and the CheckRedirect hook are
-// described here and must be implemented; see AGENTS_migration.md.
-func defaultClient(disableTLSChecks bool) *http.Client {
-	_ = disableTLSChecks
-	return &http.Client{Timeout: 60 * time.Second}
 }

@@ -1,0 +1,7 @@
+#!/bin/sh
+# Fake hostname: supports --fqdn and --long like the real one.
+case "$1" in
+--fqdn) echo testhost.example.org ;;
+--long) echo testhost.example.org ;;
+*) echo testhost ;;
+esac

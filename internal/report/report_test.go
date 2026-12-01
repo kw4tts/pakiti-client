@@ -11,7 +11,7 @@ func TestRender(t *testing.T) {
 	r.Set(report.FieldHost, "testhost")
 	r.Set(report.FieldArch, "x86_64")
 	r.Set(report.FieldSystem, "Fedora Linux 39")
-	r.Packages = []string{"bash\t0:5.2.26-1.fc39\tx86_64", "zlib\t0:1.3-1.fc39\tx86_64"}
+	r.Packages = "bash\t0:5.2.26-1.fc39\tx86_64\n" + "zlib\t0:1.3-1.fc39\tx86_64\n"
 
 	got := r.Render()
 	want := "#\n" +

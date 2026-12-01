@@ -1,0 +1,4 @@
+#!/bin/sh
+# Fake pkg: prints canned `pkg info` output.
+here=$(cd "$(dirname "$0")" && pwd)
+exec cat "$here/pkg.txt"

@@ -1,0 +1,8 @@
+#
+packager: svmon
+#
+{[ping	AIX	ping	ping_interval=30
+]
+[snmpd	AIX	snmpd	snmpd_maxsize=1024
+]
+}#

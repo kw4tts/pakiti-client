@@ -1,0 +1,4 @@
+#!/bin/sh
+# Fake svmon: prints canned `svmon -p` output.
+here=$(cd "$(dirname "$0")" && pwd)
+exec cat "$here/svmon.txt"

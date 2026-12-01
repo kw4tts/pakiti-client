@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/CESNET/pakiti-client/internal/opts"
+	"github.com/CESNET/pakiti-client/internal/version"
 )
 
 const sampleReport = "#\nsite: old\nhost: h\nversion: 1\n#\nbash\t0:5-1\tx86_64\n#\n"
@@ -97,6 +98,15 @@ func TestRunStatusLinesGoToStdout(t *testing.T) {
 			t.Fatalf("file = %q", written)
 		}
 	})
+}
+
+// TestReleaseVersionsMatchGo runs the `make check-version` guard as part of `go test ./...`,
+// so a spec or changelog that drifts from internal/version fails the suite.
+func TestReleaseVersionsMatchGo(t *testing.T) {
+	if bad := version.CheckRelease("."); len(bad) > 0 {
+		t.Fatalf("version drift (internal/version.Version = %q):\n  %s",
+			version.Version, strings.Join(bad, "\n  "))
+	}
 }
 
 // TestRunSiteOverrideApplies makes sure --input plus --site works unmodified.
