@@ -1,0 +1,9 @@
+pakiti-client (3.0.5-1) stable; urgency=medium
+
+  * Go rewrite of the client.
+  * Statically linked binary (CGO_ENABLED=0): no Perl or TLS library dependency at
+    runtime.
+  * The report is posted as an HTTP body instead of a shell argument.
+  * Success detection unified on HTTP 2xx for every transport.
+
+ -- Daniel Kouril <kouril@ics.muni.cz>  Tue, 01 Dec 2026 12:00:00 +0100

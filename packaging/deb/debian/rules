@@ -1,0 +1,15 @@
+# debhelper fragment invoked by pbuilder/dpkg-buildpackage.
+# Only the build steps differ from the default: the binary is static, so there is nothing
+# to strip that dh_strip cannot handle and no shared-library dependencies to record.
+
+override_dh_auto_build:
+	CGO_ENABLED=0 GOCACHE=$(CURDIR)/.gocache GOPATH=$(CURDIR)/.gopath \
+		go build -trimpath -buildvcs=false \
+		-ldflags '-s -w -X github.com/CESNET/pakiti-client/internal/version.Version=$(VERSION)' \
+		-o pakiti-client .
+
+override_dh_auto_install:
+	install -D -m755 pakiti-client $(CURDIR)/debian/pakiti-client/usr/bin/pakiti-client
+
+%:
+	dh $@

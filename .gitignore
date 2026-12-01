@@ -1,0 +1,6 @@
+# --- Go build artefacts -----------------------------------------------------
+/pakiti-client
+/pakiti-client.exe
+/dist/
+/bin/
+/tmp/
