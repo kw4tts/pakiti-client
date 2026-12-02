@@ -58,7 +58,6 @@ COMMANDS = (
     "dpkg-query",
     "hostname",
     "lsb_release",
-    "openssl",
     "pkg",
     "rpm",
     "svmon",
@@ -80,6 +79,8 @@ SPEC = {
     "output": "|o=s",
     "rndsleep": "|r=i",
     "site": "=s",
+    # accepted for compatibility only; never used (encryption is builtin)
+    "openssl": "=s",
     "svmonreport": "|s",
     "tag": "=s",
     "url": "=s",
@@ -778,8 +779,8 @@ OPTIONS
         do not include the protocol version in the message sent to the server
 
     --openssl PATH
-        set the path of the openssl command to use (accepted for compatibility;
-        this version encrypts natively and does not invoke openssl)
+        ignored; accepted for compatibility with the Perl client, the report is
+        encrypted with the builtin library (python cryptography) instead
 
     --output, -o PATH
         write the prepared report to the given file
@@ -854,6 +855,11 @@ def init(argv):
         if rest:
             raise UsageError(f"unexpected argument: {rest[0]}")
     apply_options(parsed)
+    if OPTION.get("openssl"):
+        sys.stdout.write(
+            f"{SCRIPT}: ignoring --openssl, using the builtin encryption library\n"
+        )
+        sys.stdout.flush()
     for name in COMMANDS:
         if not OPTION.get(name):
             OPTION[name] = which(name)
@@ -925,7 +931,7 @@ def main(argv=None):
                 )
                 sys.stdout.flush()
                 if sys.stderr.isatty() and not sys.stdout.isatty():
-                    warn("report successfully printed\n")
+                    commandswarn("report successfully printed\n")
             else:
                 write_file(str(OPTION["output"]), report)
                 if sys.stderr.isatty():

@@ -37,9 +37,15 @@ pakiti-client --manual > pakiti-client.1   # or review it inline with --manual
 |---|---|---|
 | Python 3 (`python3`) | `python3` | always |
 | `cryptography` module | `python3-cryptography` | only for `--encrypt` (S/MIME) |
-| `/usr/bin/openssl` | `openssl` | not required by this version; accepted for compatibility with `--openssl` |
 | a CA bundle | `ca-certificates` | HTTPS server certificate verification |
 | a package manager (`rpm`, `dpkg-query`, `pkg`, `svmon`) | already present | always, to list packages |
+
+`/usr/bin/openssl` is **not** required. If a legacy config or script still passes
+`--openssl PATH`, the client prints a notice to stdout and ignores the value; encryption
+is done in-process with the `cryptography` module.
+
+`--rpm`, `--dpkg-query`, `--pkg`, `--svmon`, `--hostname`, `--uname` and `--lsb-release`
+let you pin the path of an external command (as in the Perl client).
 
 Nothing else — in particular no Perl and no virtualenv.
 
@@ -77,6 +83,7 @@ randomisation in the crontab with `$RANDOM`, which is a bash-ism.)
 | `--svmonreport, -s` | send the `svmon` report instead of the package list (AIX/EUDAT) |
 | `--rndsleep, -r N` | sleep a random number of seconds, up to `N` |
 | `--rpm/--dpkg-query/--pkg/--svmon/... PATH` | force the path of an external command |
+| `--openssl PATH` | ignored (see below; kept for compatibility with the Perl client) |
 
 `--manual` prints the full manual; `--help` prints the short usage. Run
 `pakiti-client --manual` for the complete option list.
@@ -113,9 +120,17 @@ openssl smime -encrypt -binary -aes-256-cbc -outform DER
 ```
 
 The Python version produces the same envelope natively through the `cryptography` module;
-`openssl` is not invoked. The server decrypts with the matching private key. If
+`openssl` is never invoked. The server decrypts with the matching private key. If
 `cryptography` is not installed, `--encrypt` fails with a clear error and the rest of the
 client is unaffected.
+
+For compatibility with the Perl client, `--openssl PATH` (or `openssl = …` in a config
+file) is still accepted, but the value is ignored. When it is set, the client writes this
+to stdout and continues:
+
+```
+pakiti-client: ignoring --openssl, using the builtin encryption library
+```
 
 ### Exit status
 
@@ -167,7 +182,8 @@ deliberate divergences:
 - **The report is the request body**, not a shell argument. This removes an
   argument-injection hazard and the `ARG_MAX` limit that made multi-megabyte reports fail.
 - **Commands are executed with an argv array**, never through `/bin/sh`.
-- **Encryption is native** (`cryptography`), not a subprocess of `openssl`.
+- **Encryption is native** (`cryptography`), not a subprocess of `openssl`. A legacy
+  `--openssl PATH` is accepted but ignored, and a notice saying so is printed to stdout.
 - **Host/OS facts are collected natively** (`/proc`, `/etc/os-release`, `platform`) and
   only fall back to external commands when needed.
 - **Errors are diagnosable**: the failing command's stderr and the server's HTTP status
