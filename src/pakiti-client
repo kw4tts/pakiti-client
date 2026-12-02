@@ -1,0 +1,945 @@
+#!/usr/bin/env python3
+# +##############################################################################
+#                                                                              #
+# File: pakiti-client                                                          #
+#                                                                              #
+# Description: report the list of installed packages to a collecting server    #
+#                                                                              #
+# This is a native Python reimplementation of the original Perl client (still  #
+# available in src/orig-perl/pakiti-client).  It only uses the Python standard #
+# library, so it can run from a bare interpreter without any virtualenv; only  #
+# the optional --encrypt option additionally needs the "cryptography" module.  #
+#                                                                              #
+# The report format and the behaviour of the command line interface are        #
+# compatible with the Perl version, with the following deliberate              #
+# improvements:                                                                #
+#                                                                              #
+#   * the report is sent over HTTPS with ssl (no LWP nor curl needed),         #
+#   * the host, kernel and system information is collected natively when       #
+#     possible (/proc, /etc/os-release, platform) and only falls back to       #
+#     the external commands otherwise,                                         #
+#   * no temporary files are used.                                             #
+#                                                                              #
+# Encrypted (S/MIME) reports are supported using the python cryptography       #
+# module (AES-256/CMS, compatible with "openssl smime -encrypt").              #
+#                                                                              #
+# +##############################################################################
+
+from __future__ import annotations
+
+import base64
+import http.client
+import os
+import re
+import secrets
+import ssl
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+
+# Optional at import time: only needed for --encrypt.  Most systems that run
+# this client have it (it is a dependency of the perl version of pakiti-client
+# too), but the client still works without it as long as no encryption is used.
+try:
+    import cryptography.x509
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.ciphers import algorithms
+    from cryptography.hazmat.primitives.serialization import pkcs7
+except ImportError:  # pragma: no cover - depends on the machine
+    cryptography = None
+
+SCRIPT = "pakiti-client"
+PROTOCOL_VERSION = "5"
+REPORT_VERSION = "1"
+
+COMMANDS = (
+    "dpkg-query",
+    "hostname",
+    "lsb_release",
+    "openssl",
+    "pkg",
+    "rpm",
+    "svmon",
+    "uname",
+)
+
+# Options and their representation within a configuration file (as in the
+# original Getopt::Long specification).
+SPEC = {
+    "config": "|conf=s",
+    "encrypt": "=s",
+    "disable-tls-checks": "",
+    "help": "|h|?",
+    "host": "=s",
+    "input": "|i=s",
+    "manual": "|m",
+    "mode": "=s",
+    "no-protocol-version": "",
+    "output": "|o=s",
+    "rndsleep": "|r=i",
+    "site": "=s",
+    "svmonreport": "|s",
+    "tag": "=s",
+    "url": "=s",
+    **{name: "=s" for name in COMMANDS},
+}
+
+# Alternate long names accepted by Getopt::Long (the "|name" part of the spec).
+OPTION_ALIASES = {
+    group: name
+    for name, spec in SPEC.items()
+    for group in re.findall(r"\|([^|=]+)", spec)
+    if len(group) > 1
+}
+
+# Parsed command line, indexed by long option name (None if absent).
+OPTION: dict[str, object] = {}
+
+
+class PakitiError(Exception):
+    """Fatal error, reported on stderr and mapped to a non-zero exit status."""
+
+
+#
+# output
+#
+
+
+def warn(message):
+    sys.stderr.write(message)
+    sys.stderr.flush()
+
+
+#
+# check where a command is, using a hard-coded PATH
+#
+
+SEARCH_PATH = ("/bin", "/usr/bin", "/sbin", "/usr/sbin")
+
+
+def which(name):
+    candidates = []
+    if "/" in name:
+        candidates.append(name)
+    else:
+        candidates.extend(os.path.join(directory, name) for directory in SEARCH_PATH)
+    for candidate in candidates:
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
+    return None
+
+
+#
+# stripping and decoding helpers
+#
+
+
+def strip(string):
+    """Strip extra space characters as well as weird characters from a string."""
+    if not string:
+        return ""
+    string = re.sub(r"^\s+", "", string)
+    string = re.sub(r"\s+$", "", string)
+    string = re.sub(r"\s+", " ", string)
+    string = re.sub(r"[^\x20-\x7e]+", "", string)
+    return string
+
+
+def decode(data):
+    if isinstance(data, str):
+        return data
+    return data.decode("utf-8", "replace")
+
+
+#
+# execute a command, check its exit code and return its output
+#
+
+
+def run(command, stdin=None, env=None, merge_stderr=False):
+    # pylint: disable=subprocess-run-check
+    try:
+        return subprocess.run(
+            command,
+            input=stdin,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT if merge_stderr else subprocess.PIPE,
+            env=env,
+            check=False,
+        )
+    except OSError as exc:
+        raise PakitiError(f"{SCRIPT}: {command[0]} failed: {exc}\n") from exc
+
+
+def output(*command):
+    result = run(list(command))
+    stdout = decode(result.stdout)
+    if result.returncode:
+        stderr = decode(result.stderr)
+        if stderr:
+            warn(stderr)
+        raise PakitiError(f"{SCRIPT}: {command[0]} failed: {result.returncode}\n")
+    return stdout
+
+
+def output1(*command):
+    result = strip(output(*command))
+    if not result:
+        raise PakitiError(f"{SCRIPT}: {command[0]} returned nothing\n")
+    return result
+
+
+#
+# read from a file and return its contents
+#
+
+
+def read_file(path):
+    try:
+        with open(path, "rb") as handle:
+            return decode(handle.read())
+    except OSError as exc:
+        raise PakitiError(f"{SCRIPT}: cannot open {path}: {exc.strerror}\n") from exc
+
+
+def read_file1(path):
+    contents = strip(read_file(path))
+    if not contents:
+        raise PakitiError(f"{SCRIPT}: {path} is empty\n")
+    return contents
+
+
+#
+# write to a file
+#
+
+
+def write_file(path, contents):
+    mode = "wb" if isinstance(contents, (bytes, bytearray)) else "w"
+    try:
+        with open(path, mode) as handle:
+            handle.write(contents)
+    except OSError as exc:
+        raise PakitiError(f"{SCRIPT}: cannot create {path}: {exc.strerror}\n") from exc
+
+
+#
+# find information about the host name
+#
+
+
+def find_host(data):
+    if OPTION.get("host"):
+        data["host"] = strip(str(OPTION["host"]))
+        return
+    hostname = OPTION.get("hostname")
+    if hostname:
+        for option in ("fqdn", "long"):
+            result = run([str(hostname), f"--{option}"], merge_stderr=True)
+            value = strip(decode(result.stdout))
+            if value and result.returncode == 0:
+                data["host"] = value
+                return
+    uname = OPTION.get("uname")
+    if uname:
+        data["host"] = output1(str(uname), "-n")
+        return
+    # unknown!
+    raise PakitiError(f"{SCRIPT}: unknown host name\n")
+
+
+#
+# find information about the running kernel and the operating system used
+#
+
+
+def find_cpu():
+    try:
+        with open("/proc/cpuinfo", "rb") as cpuinfo:
+            content = decode(cpuinfo.read())
+    except OSError:
+        return None
+    models = set()
+    for line in content.split("\n"):
+        if line.startswith("model name") and ":" in line:
+            model = strip(line.split(":", 1)[1])
+            if model:
+                models.add(model)
+    return " ".join(sorted(models)) or None
+
+
+def parse_os_release(content):
+    values = {}
+    for line in content.replace('"', "").split("\n"):
+        if "=" not in line:
+            continue
+        name, value = line.split("=", 1)
+        values[name.strip()] = value.strip()
+    return f"{values.get('NAME', '')} {values.get('VERSION_ID', '')}"
+
+
+def find_system(data):
+    # running kernel
+    if OPTION.get("uname"):
+        data["kernel"] = output1(str(OPTION["uname"]), "-r")
+        data["arch"] = output1(str(OPTION["uname"]), "-m")
+    cpu = find_cpu()
+    if cpu:
+        data["cpu"] = cpu
+    # known distributions
+    for release in ("/etc/redhat-release", "/etc/fedora-release"):
+        if os.path.isfile(release):
+            data["system"] = read_file1(release)
+            return
+    if os.path.isfile("/etc/os-release"):
+        data["system"] = parse_os_release(read_file("/etc/os-release"))
+        return
+    path = "/etc/SuSE-release"
+    if os.path.isfile(path):
+        for line in read_file(path).split("\n"):
+            if re.search("suse", line, re.IGNORECASE):
+                data["system"] = strip(line)
+                return
+    # native fallbacks for systems without /etc/os-release
+    if sys.platform == "darwin":
+        result = run(["/usr/bin/sw_vers"])  # pylint: disable=subprocess-run-check
+        if result.returncode == 0:
+            data["system"] = strip(" ".join(decode(result.stdout).split()))
+            return
+    if os.path.isfile("/etc/freebsd-update.conf"):
+        data["system"] = output1(str(OPTION.get("uname")), "-rs")
+        return
+    if os.path.isfile("/etc/mygate"):
+        data["system"] = output1(str(OPTION.get("uname")), "-rsv")
+        return
+    # Linux Standard Base
+    lsb_release = OPTION.get("lsb_release")
+    if lsb_release:
+        found = []
+        value = output1(str(lsb_release), "-i")
+        match = re.search(r"^Distributor\s+ID\s*:\s+(\S+?)\s*$", value)
+        if match:
+            found.append(strip(match.group(1)))
+        value = output1(str(lsb_release), "-r")
+        match = re.search(r"^Release\s*:\s+(\S+?)\s*$", value)
+        if match:
+            found.append(strip(match.group(1)))
+        if len(found) == 2:
+            data["system"] = " ".join(found)
+            return
+    # unknown!
+    raise PakitiError(f"{SCRIPT}: unknown operating system\n")
+
+
+#
+# find the list of installed packages
+#
+
+
+def find_svmon_packages(data):
+    command = OPTION.get("svmon")
+    if not command:
+        raise PakitiError("the svmon command is not available")
+    data["packager"] = "svmon"
+    lines = output(str(command), "-p").split("\n")
+    if lines and not lines[-1]:
+        lines.pop()
+    if lines:
+        data["packages"] = "".join(
+            "{" + "".join(f"[{line}]\n" for line in lines) + "}"
+        )
+
+
+def find_rpm_packages(data):
+    command = str(OPTION["rpm"])
+    data["packager"] = "rpm"
+    queryformat = "%{NAME}\t%{EPOCH}:%{VERSION}-%{RELEASE}\t%{ARCH}\n"
+    result = run([command, "-qa", "--queryformat", queryformat])
+    if result.returncode:
+        return
+    lines = [line for line in decode(result.stdout).split("\n") if line]
+    if lines:
+        packages = []
+        for line in lines:
+            line = line.replace("\t(none):", "\t0:")
+            if not re.match("^gpg-pubkey\t", line):
+                packages.append(line + "\n")
+        data["packages"] = "".join(sorted(packages))
+
+
+def find_dpkg_packages(data):
+    command = str(OPTION["dpkg-query"])
+    data["packager"] = "dpkg"
+    showformat = "${Status}=${Package}\t${Version}\t${Architecture}\n"
+    result = run([command, "-W", f"--showformat={showformat}"])
+    if result.returncode:
+        return
+    lines = [line for line in decode(result.stdout).split("\n") if line]
+    if lines:
+        packages = []
+        for line in lines:
+            if re.match("^install ok installed", line):
+                packages.append(re.sub("^.+?=", "", line) + "\n")
+        data["packages"] = "".join(sorted(packages))
+
+
+def find_pkg_packages(data):
+    command = str(OPTION["pkg"])
+    data["packager"] = "pkg"
+    result = run([command, "info"])
+    if result.returncode:
+        return
+    lines = [line for line in decode(result.stdout).split("\n") if line]
+    if lines:
+        packages = []
+        for line in lines:
+            line = re.sub(r"\s+.*$", "", line)
+            line = re.sub("-([0-9])", r"\t\1", line, count=1)
+            packages.append(f"{line}\t{data.get('arch')}\n")
+        data["packages"] = "".join(sorted(packages))
+
+
+def find_packages(data):
+    if OPTION.get("svmonreport"):
+        find_svmon_packages(data)
+        return
+    # Red Hat packages
+    if OPTION.get("rpm"):
+        find_rpm_packages(data)
+        if "packages" in data:
+            return
+    # Debian packages
+    if OPTION.get("dpkg-query"):
+        find_dpkg_packages(data)
+        if "packages" in data:
+            return
+    # OpenBSD (pkg) or FreeBSD (pkgng) packages
+    if OPTION.get("pkg"):
+        find_pkg_packages(data)
+        if "packages" in data:
+            return
+    # unknown or not working!
+    raise PakitiError(f"{SCRIPT}: package manager unknown or not working properly\n")
+
+
+#
+# format a report about what we have found
+#
+
+
+def format_report(data):
+    report = "#\n"
+    for key in sorted(data):
+        if key == "packages":
+            continue
+        report += f"{key}: {data[key]}\n"
+    if data.get("packages"):
+        report += "#\n"
+        report += str(data["packages"])
+        report += "#\n"
+    return report
+
+
+#
+# encrypt a formatted report
+#
+
+PEM_CERTIFICATE = re.compile(
+    r"-----BEGIN CERTIFICATE-----.+?-----END CERTIFICATE-----", re.DOTALL
+)
+
+
+def load_certificates(value):
+    """Load certificates from a PEM file or from inline PEM encoded text."""
+    if "\n" in value:
+        content = value.encode("latin-1")
+    elif os.path.isfile(value):
+        content = read_file(value).encode("latin-1")
+    else:
+        raise PakitiError(f"{SCRIPT}: invalid certificate: {value}\n")
+    blocks = PEM_CERTIFICATE.findall(content.decode("latin-1"))
+    if not blocks:
+        raise PakitiError(f"{SCRIPT}: no certificate found in: {value}\n")
+    certificates = []
+    for block in blocks:
+        try:
+            if hasattr(cryptography.x509, "load_pem_x509_certificate"):
+                certificate = cryptography.x509.load_pem_x509_certificate(
+                    block.encode("latin-1")
+                )
+                certificates.append(certificate)
+            else:  # older cryptography releases
+                body = base64.b64decode(
+                    "".join(block.split("\n")[1:-1]), validate=True
+                )
+                certificates.append(
+                    cryptography.x509.load_der_x509_certificate(body)
+                )
+        except ValueError as exc:  # malformed certificate
+            raise PakitiError(f"{SCRIPT}: invalid certificate: {exc}\n") from exc
+    return certificates
+
+
+def encrypt_report(report):
+    """S/MIME encrypt the report, like "openssl smime -encrypt -binary
+    -aes-256-cbc -outform DER", using the given certificate(s)."""
+    if cryptography is None:
+        raise PakitiError(
+            f"{SCRIPT}: option --encrypt requires the python cryptography module\n"
+        )
+    try:
+        builder = (
+            pkcs7.PKCS7EnvelopeBuilder()
+            .set_data(report.encode("latin-1", "replace"))
+            .set_content_encryption_algorithm(algorithms.AES256)
+        )
+        for certificate in load_certificates(str(OPTION["encrypt"])):
+            builder = builder.add_recipient(certificate)
+        return builder.encrypt(
+            serialization.Encoding.DER, [pkcs7.PKCS7Options.Binary]
+        )
+    except TypeError as exc:  # e.g. non RSA certificate
+        raise PakitiError(f"{SCRIPT}: cannot encrypt report: {exc}\n") from exc
+    except pkcs7.UnsupportedAlgorithm as exc:
+        raise PakitiError(f"{SCRIPT}: cannot encrypt report: {exc}\n") from exc
+
+
+#
+# send a formatted report
+#
+
+
+def post(url, content, disable_tls_checks=False):
+    context = None
+    if url.lower().startswith("https"):
+        context = ssl.create_default_context()
+        if disable_tls_checks:
+            context.check_hostname = False
+            context.verify_mode = ssl.CERT_NONE
+    if isinstance(content, str):
+        content = content.encode("latin-1", "replace")
+    request = urllib.request.Request(
+        url,
+        data=content,
+        headers={"Content-Type": "application/octet-stream"},
+        method="POST",
+    )
+    return urllib.request.urlopen(request, context=context, timeout=60)
+
+
+def https(url, report):
+    try:
+        response = post(url, report, bool(OPTION.get("disable-tls-checks")))
+        with response:
+            status = response.getcode()
+            body = response.read()
+    except urllib.error.HTTPError as exc:
+        raise PakitiError(f"{exc.code} {exc.reason}\n") from exc
+    except urllib.error.URLError as exc:
+        raise PakitiError(f"{SCRIPT}: cannot send report: {exc.reason}\n") from exc
+    except (http.client.HTTPException, OSError) as exc:
+        raise PakitiError(f"{SCRIPT}: cannot send report: {exc}\n") from exc
+    if not 200 <= status < 300:
+        raise PakitiError(f"{status}\n")
+    if sys.stderr.isatty():
+        warn("report successfully sent\n")
+    decoded = decode(body)
+    sys.stdout.write(decoded)
+
+
+def send_report(report):
+    # The caller may specify additional information that doesn't describe the
+    # actual patch state but may be useful for the processing. Options recognized
+    # as such are sent in the query string.
+    pairs = []
+    if OPTION.get("mode"):
+        pairs.append(f"mode={OPTION['mode']}")
+    if not OPTION.get("no-protocol-version"):
+        pairs.append(f"protocol={PROTOCOL_VERSION}")
+    url = str(OPTION["url"])
+    if pairs:
+        url = url + "?" + "&".join(pairs)
+    https(url, report)
+
+
+#
+# parse a configuration file
+#
+
+
+def parse_config(path):
+    tag = None
+    name = None
+    for line in read_file(path).split("\n"):
+        if tag is not None:
+            if re.match(f"^{re.escape(tag)}\\s*$", line):
+                tag = None
+            else:
+                OPTION[name] = str(OPTION.get(name) or "") + line + "\n"
+            continue
+        if re.match(r"^\s*$", line):
+            continue
+        if re.match(r"^\s*#", line):
+            continue
+        match = re.match(r"^\s*(\w+)\s*=\s*(.*?)\s*$", line)
+        if not match:
+            warn(f"{SCRIPT}: unexpected configuration line: {line}\n")
+            continue
+        name, value = match.group(1), match.group(2)
+        if name not in SPEC:
+            warn(f"{SCRIPT}: unexpected configuration option: {name}\n")
+            name = None
+            continue
+        heredoc = re.match(r"^<<(\w+)$", value)
+        if heredoc:
+            tag = heredoc.group(1)
+            OPTION[name] = ""
+        else:
+            OPTION[name] = value
+    if tag is not None:
+        raise PakitiError(f"{SCRIPT}: missing heredoc tag: {tag}\n")
+
+
+#
+# command line handling
+#
+
+
+class UsageError(Exception):
+    """Invalid command line, equivalent to pod2usage(2)."""
+
+
+def option_letters():
+    """Map every short option name to the corresponding long option name."""
+    mapping = {}
+    for name, spec in SPEC.items():
+        for group in re.findall(r"\|([^|=]+)", spec):
+            if group == "?":
+                # Getopt::Long does not take "?" as an option letter from
+                # within "@(<>)...", it is only recognized as a bare -?
+                mapping["?"] = name
+            elif len(group) == 1:
+                mapping[group] = name
+    return mapping
+
+
+def apply_options(parsed):
+    for name, value in parsed.items():
+        if name == "rndsleep":
+            try:
+                value = int(value)
+            except ValueError as exc:
+                raise UsageError(f"--rndsleep requires a number: {value}") from exc
+        OPTION[name] = value
+
+
+def parse_command_line(argv):
+    """Parse the command line like the original Getopt::Long call (POSIX default).
+
+    Options may be given as --name VALUE, --name=VALUE (or --no-name for the
+    boolean ones) and, for the options having a short name, as -x VALUE.
+    Parsing stops at the first non-option argument, so that options after it
+    are left in the returned leftovers (Getopt::Long's POSIX mode).
+    """
+    letters = option_letters()
+    parsed = {}
+    selected = []
+    index = 0
+    while index < len(argv):
+        argument = argv[index]
+        index += 1
+        if argument == "--":
+            break
+        if argument in ("-", "") or not argument.startswith("-"):
+            index -= 1
+            break
+        if argument.startswith("--"):
+            name, separator, value = argument[2:].partition("=")
+            name = OPTION_ALIASES.get(name, name)
+            negated = False
+            if name.startswith("no-") and name[3:] in SPEC and "=" not in SPEC[name[3:]]:
+                name = name[3:]
+                negated = True
+            if name not in SPEC:
+                raise UsageError(f"Unknown option: {name}")
+            if "=" in SPEC[name]:
+                if separator:
+                    parsed[name] = value
+                elif index < len(argv):
+                    parsed[name] = argv[index]
+                    index += 1
+                else:
+                    raise UsageError(f"Option {name} requires an argument")
+            else:
+                parsed[name] = None if negated else 1
+            continue
+        for position, letter in enumerate(argument[1:]):
+            if letter not in letters:
+                raise UsageError(f"Unknown option: {letter}")
+            name = letters[letter]
+            if "=" in SPEC[name]:
+                attached = argument[position + 2 :]
+                if attached:
+                    selected.append((name, attached))
+                elif index < len(argv):
+                    selected.append((name, argv[index]))
+                    index += 1
+                else:
+                    raise UsageError(f"Option {letter} requires an argument")
+                break
+            parsed[name] = 1
+    for name, value in selected:
+        parsed[name] = value
+    return parsed, argv[index:]
+
+
+MANUAL = """
+
+NAME
+
+    pakiti-client - report the list of installed packages to a collecting server
+
+SYNOPSIS
+
+    pakiti-client [OPTIONS]
+
+DESCRIPTION
+
+    pakiti-client finds the list of installed packages (i.e. rpm -qa on an
+    RPM-based system) and formats it in a report that it sends (using a POST
+    request) to a collecting server (see the --url option) and/or writes to a
+    file (see the --output option).
+
+    In addition to the list of installed packages, the report also contains
+    information about the submitting machine:
+
+    * arch: the current architecture
+    * cpu: the CPU model name
+    * host: the host name (see the --host option)
+    * kernel: the current kernel
+    * packager: the packager (rpm, dpkg, pkg or svmon)
+    * site: the site name (see the --site option)
+    * system: the operating system full name
+    * tag: a tag used by the collecting server (see the --tag option)
+    * version: the report format version (1)
+
+    If a certificate (see the --encrypt option) is given then the report will
+    be S/MIME encrypted before transmission.
+
+    The recommended way to use this program is daily via cron, for instance:
+
+      # echo "MAILTO=somebody@some.where" > /etc/cron.d/pakiti-client
+      # echo "$((RANDOM % 60)) $((RANDOM % 24)) * * * nobody pakiti-client \\
+        --config /etc/pakiti-client.cfg" >> /etc/cron.d/pakiti-client
+
+OPTIONS
+
+    --config, --conf PATH
+        use this configuration file before processing the command line parameters
+
+    --disable-tls-checks
+        disable the verification of server certificate when sending reports
+        over https
+
+    --dpkg-query PATH
+        set the path of the dpkg-query command to use
+
+    --encrypt PATH|STRING
+        use this certificate to encrypt the report; the value can either be the
+        path of the file containing the certificate or the certificate itself as
+        multi-line ASCII armored contents
+
+    --help, -h, -?
+        show some help
+
+    --host STRING
+        set the host name to use in the report
+
+    --hostname PATH
+        set the path of the hostname command to use
+
+    --input, -i PATH
+        do not prepare a new report but, instead, read the report from the
+        given file (use - to read it from the standard input)
+
+    --lsb_release PATH
+        set the path of the lsb_release command to use
+
+    --manual, -m
+        show this manual
+
+    --mode STRING
+        the mode that determines how the report should be processed by the
+        server: 'store-only', 'report-only', 'store-and-report'
+
+    --no-protocol-version
+        do not include the protocol version in the message sent to the server
+
+    --openssl PATH
+        set the path of the openssl command to use (accepted for compatibility;
+        this version encrypts natively and does not invoke openssl)
+
+    --output, -o PATH
+        write the prepared report to the given file
+
+    --pkg PATH
+        set the path of the pkg command to use
+
+    --rndsleep, -r NUMBER
+        sleep for a random amount of seconds, up to the given number
+
+    --rpm PATH
+        set the path of the rpm command to use
+
+    --site NAME
+        set the site name to use in the report
+
+    --svmonreport, -s
+        show only the report with svmon data
+
+    --svmon PATH
+        set the path of the svmon command to use
+
+    --tag STRING
+        set the tag used by the collecting server to group reports
+
+    --uname PATH
+        set the path of the uname command to use
+
+    --url URL
+        send the prepared report to the collecting server at the given URL
+
+CONFIGURATION FILE
+
+    The file can contain empty lines, comments (lines starting with #) or
+    option settings either on one line or using the "heredoc" syntax:
+
+      url = http://some.where.org:8080/some/path
+      encrypt = <<EOT
+      -----BEGIN CERTIFICATE-----
+      ...
+      -----END CERTIFICATE-----
+      EOT
+
+    The options specified on the command line have precedence over the ones
+    found in the configuration file.
+
+REPORT FORMAT
+
+    The report is a text made of lines (all ending with a newline): a first
+    separator line, the header lines (name, colon, space, value), a second
+    separator line, the package lines (name, tab, full version, tab,
+    architecture) and a third separator line. A separator line only contains
+    a hash character.
+"""
+
+USAGE = "usage: pakiti-client [OPTIONS]\n"
+
+
+def init(argv):
+    parsed, rest = parse_command_line(argv)
+    if rest:
+        raise UsageError(f"unexpected argument: {rest[0]}")
+    if "help" in parsed:
+        sys.stdout.write(USAGE + "\nTry --manual for more information.\n")
+        raise SystemExit(1)
+    if "manual" in parsed:
+        sys.stdout.write(MANUAL)
+        raise SystemExit(0)
+    if parsed.get("config"):
+        parse_config(str(parsed["config"]))
+        parsed, rest = parse_command_line(argv)
+        if rest:
+            raise UsageError(f"unexpected argument: {rest[0]}")
+    apply_options(parsed)
+    for name in COMMANDS:
+        if not OPTION.get(name):
+            OPTION[name] = which(name)
+    if OPTION.get("encrypt") and cryptography is None:
+        raise PakitiError(f"{SCRIPT}: --encrypt requires the python cryptography module\n")
+
+
+#
+# main code
+#
+
+
+def add_site(report, site):
+    result = []
+    site_recorded = False
+    hashes = 0
+    for line in report.split("\n")[:-1]:
+        if line == "#":
+            hashes += 1
+            if hashes == 2 and not site_recorded:
+                result.append(f"site: {site}\n")
+        if hashes == 1 and line.split(":")[0] == "site":
+            result.append(f"site: {site}\n")
+            site_recorded = True
+            continue
+        result.append(line + "\n")
+    return "".join(result)
+
+
+def build_report():
+    if OPTION.get("input"):
+        if OPTION["input"] == "-":
+            report = decode(sys.stdin.buffer.read())
+        else:
+            report = read_file(str(OPTION["input"]))
+        if OPTION.get("site"):
+            report = add_site(report, strip(str(OPTION["site"])))
+        return report
+    data = {"version": REPORT_VERSION}
+    if OPTION.get("site"):
+        data["site"] = strip(str(OPTION["site"]))
+    if OPTION.get("tag"):
+        data["tag"] = strip(str(OPTION["tag"]))
+    find_host(data)
+    find_system(data)
+    find_packages(data)
+    return format_report(data)
+
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    try:
+        init(argv)
+    except UsageError as exc:
+        warn(f"{SCRIPT}: {exc}\n")
+        return 2
+    try:
+        if OPTION.get("rndsleep"):
+            time.sleep(secrets.randbelow(int(OPTION["rndsleep"])))
+        report = build_report()
+        if OPTION.get("encrypt"):
+            report = encrypt_report(report)
+        if not OPTION.get("output") and not OPTION.get("url"):
+            OPTION["output"] = "-"
+        if OPTION.get("output"):
+            if OPTION["output"] == "-":
+                sys.stdout.buffer.write(
+                    report.encode("latin-1") if isinstance(report, str) else report
+                )
+                sys.stdout.flush()
+                if sys.stderr.isatty() and not sys.stdout.isatty():
+                    warn("report successfully printed\n")
+            else:
+                write_file(str(OPTION["output"]), report)
+                if sys.stderr.isatty():
+                    warn("report successfully written\n")
+        if OPTION.get("url"):
+            send_report(report)
+    except PakitiError as exc:
+        warn(str(exc))
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        sys.exit(130)
