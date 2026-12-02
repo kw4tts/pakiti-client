@@ -13,8 +13,8 @@ Report the list of installed packages (and some machine facts) to a central
 Why it was rewritten: the client now runs from a **bare Python 3 interpreter** using only
 the standard library — no virtualenv, no `pip install`, no LWP, no `curl`, no OpenSSL shell-out.
 The only optional exception is `--encrypt` (S/MIME), which needs the
-[`cryptography`](https://cryptography.io/) package; everything else works with nothing
-installed beyond Python itself.
+[`cryptography`](https://cryptography.io/) package (i.e. `python3-cryptography` on Almalinux);
+everything else works with nothing installed beyond Python itself.
 
 ## Install
 
